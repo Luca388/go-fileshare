@@ -40,9 +40,16 @@
       backdrop-filter: blur(8px);
     }
     .dropzone {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.4rem;
+      width: 100%;
+      min-height: 156px;
       border: 2px dashed var(--border);
       border-radius: 12px;
-      padding: 2.2rem 1.2rem;
+      padding: 2rem 1.25rem;
       text-align: center;
       cursor: pointer;
       transition: border-color 0.15s, background 0.15s;
@@ -53,7 +60,7 @@
       background: rgba(56, 189, 248, 0.08);
     }
     .dropzone input[type="file"] { display: none; }
-    .dropzone strong { display: block; font-size: 1.05rem; margin-bottom: 0.35rem; }
+    .dropzone strong { display: block; font-size: 1.05rem; margin: 0; }
     .file-selected {
       margin-top: 0.75rem;
       color: var(--accent);
@@ -88,6 +95,7 @@
     .meta-row {
       display: flex;
       flex-wrap: wrap;
+      align-items: center;
       gap: 0.45rem;
       margin-top: 1rem;
       font-size: 0.82rem;
@@ -250,6 +258,10 @@
     }
 
     fileInput.addEventListener("change", updateSelectedFile);
+
+    ["dragover", "drop"].forEach((ev) => {
+      window.addEventListener(ev, (e) => e.preventDefault());
+    });
 
     ["dragenter", "dragover"].forEach((ev) => {
       dropzone.addEventListener(ev, (e) => {
