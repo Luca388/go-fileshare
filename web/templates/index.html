@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Go FileShare — Secure File Upload & Share</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-2: #0b1220;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --ok: #22c55e;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+      background: radial-gradient(circle at top, #172554 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 2rem 1rem 4rem;
+      line-height: 1.55;
+    }
+    .container { max-width: 760px; margin: 0 auto; }
+    header { text-align: center; margin-bottom: 2rem; }
+    h1 { margin: 0 0 0.4rem; font-size: 2rem; letter-spacing: -0.02em; }
+    .subtitle { color: var(--muted); margin: 0; font-size: 0.96rem; }
+    .card {
+      background: rgba(30, 41, 59, 0.88);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.5rem;
+      margin-bottom: 1.25rem;
+      backdrop-filter: blur(8px);
+    }
+    .dropzone {
+      border: 2px dashed var(--border);
+      border-radius: 12px;
+      padding: 2.2rem 1.2rem;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      background: rgba(15, 23, 42, 0.45);
+    }
+    .dropzone.dragover {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.08);
+    }
+    .dropzone input[type="file"] { display: none; }
+    .dropzone strong { display: block; font-size: 1.05rem; margin-bottom: 0.35rem; }
+    .file-selected {
+      margin-top: 0.75rem;
+      color: var(--accent);
+      font-weight: 600;
+      font-size: 0.92rem;
+      word-break: break-all;
+    }
+    .actions { margin-top: 1rem; display: flex; justify-content: flex-end; gap: 0.6rem; }
+    button, .btn {
+      background: var(--accent);
+      color: #082f49;
+      border: none;
+      border-radius: 8px;
+      padding: 0.65rem 1.2rem;
+      font-weight: 700;
+      font-size: 0.94rem;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+    button:hover, .btn:hover { background: var(--accent-hover); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      font-weight: 600;
+    }
+    .btn-secondary:hover { background: #162033; }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin-top: 1rem;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .badge {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 0.18rem 0.52rem;
+      border-radius: 999px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #cbd5e1;
+    }
+    .alert {
+      display: none;
+      margin-top: 1rem;
+      padding: 0.85rem 1rem;
+      border-radius: 10px;
+      font-size: 0.92rem;
+    }
+    .alert.error {
+      display: block;
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fecaca;
+    }
+    .result-box {
+      display: none;
+      margin-top: 1.1rem;
+      padding: 1.1rem;
+      border-radius: 10px;
+      background: rgba(34, 197, 94, 0.08);
+      border: 1px solid rgba(34, 197, 94, 0.4);
+    }
+    .result-box.show { display: block; }
+    .result-title { color: #86efac; font-weight: 700; margin: 0 0 0.7rem; }
+    .copy-row {
+      display: flex;
+      gap: 0.5rem;
+      margin-bottom: 0.65rem;
+    }
+    .copy-row input {
+      flex: 1;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 0.55rem 0.75rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.88rem;
+    }
+    .result-meta {
+      font-size: 0.83rem;
+      color: var(--muted);
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 0.35rem 1rem;
+      margin-top: 0.6rem;
+    }
+    h2 { margin: 0 0 0.8rem; font-size: 1.1rem; }
+    pre {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.85rem 1rem;
+      overflow-x: auto;
+      font-size: 0.86rem;
+      margin: 0.45rem 0 0.9rem;
+      color: #e2e8f0;
+    }
+    .cmd-label { font-size: 0.84rem; color: var(--muted); font-weight: 600; }
+    footer { text-align: center; color: var(--muted); font-size: 0.82rem; margin-top: 1.5rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Go FileShare</h1>
+      <p class="subtitle">Go 표준 라이브러리(<code>net/http</code>) 기반 보안 파일 업로드 &amp; 외부 공유 서비스</p>
+    </header>
+
+    <section class="card">
+      <form id="uploadForm" action="/upload" method="POST" enctype="multipart/form-data">
+        <label class="dropzone" id="dropzone" for="fileInput">
+          <input type="file" id="fileInput" name="file" required />
+          <strong>파일을 드래그하거나 클릭해서 선택하세요</strong>
+          <span style="color: var(--muted); font-size: 0.88rem;">
+            최대 {{.MaxUploadMB}}MB · 자동 만료 {{.TTLHours}}시간 · 확장자 &amp; Magic Bytes MIME 검증 적용
+          </span>
+          <div class="file-selected" id="selectedName"></div>
+        </label>
+
+        <div class="actions">
+          <button type="submit" id="uploadBtn">업로드 &amp; 공유 링크 생성</button>
+        </div>
+      </form>
+
+      <div id="errorBox" class="alert" role="alert"></div>
+
+      <div id="resultBox" class="result-box">
+        <p class="result-title">업로드 완료! 공유 링크가 생성되었습니다.</p>
+        <div class="copy-row">
+          <input type="text" id="shareUrl" readonly />
+          <button type="button" class="btn-secondary" data-copy="shareUrl">복사</button>
+          <a id="downloadLink" class="btn" href="#" target="_blank" rel="noopener">다운로드</a>
+        </div>
+        <div class="copy-row">
+          <input type="text" id="curlCmd" readonly />
+          <button type="button" class="btn-secondary" data-copy="curlCmd">curl 복사</button>
+        </div>
+        <div class="result-meta" id="resultMeta"></div>
+      </div>
+
+      <div class="meta-row">
+        <span>허용 확장자:</span>
+        {{range .AllowedExts}}<span class="badge">{{.}}</span>{{end}}
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>curl CLI로 업로드 / 다운로드</h2>
+
+      <div class="cmd-label">1. 멀티파트 업로드 (JSON 응답)</div>
+      <pre><code>curl -F "file=@example.png" {{.BaseURL}}/upload</code></pre>
+
+      <div class="cmd-label">2. 간편 PUT 업로드 (공유 URL만 바로 반환)</div>
+      <pre><code>curl -T example.png {{.BaseURL}}/upload/example.png</code></pre>
+
+      <div class="cmd-label">3. 공유 링크 다운로드 (원본 파일명 유지)</div>
+      <pre><code>curl -O -J {{.BaseURL}}/f/&lt;FILE_ID&gt;</code></pre>
+    </section>
+
+    <footer>
+      Security: Allowlist Extension · Magic-Byte MIME Sniffing · Path Traversal &amp; os.Root Isolation · Safe Download Headers
+    </footer>
+  </div>
+
+  <script>
+    const form = document.getElementById("uploadForm");
+    const fileInput = document.getElementById("fileInput");
+    const dropzone = document.getElementById("dropzone");
+    const selectedName = document.getElementById("selectedName");
+    const uploadBtn = document.getElementById("uploadBtn");
+    const errorBox = document.getElementById("errorBox");
+    const resultBox = document.getElementById("resultBox");
+    const shareUrl = document.getElementById("shareUrl");
+    const curlCmd = document.getElementById("curlCmd");
+    const downloadLink = document.getElementById("downloadLink");
+    const resultMeta = document.getElementById("resultMeta");
+
+    function formatBytes(bytes) {
+      if (bytes < 1024) return bytes + " B";
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+      return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+    }
+
+    function updateSelectedFile() {
+      const f = fileInput.files && fileInput.files[0];
+      selectedName.textContent = f ? `${f.name} (${formatBytes(f.size)})` : "";
+    }
+
+    fileInput.addEventListener("change", updateSelectedFile);
+
+    ["dragenter", "dragover"].forEach((ev) => {
+      dropzone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        dropzone.classList.add("dragover");
+      });
+    });
+    ["dragleave", "drop"].forEach((ev) => {
+      dropzone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        dropzone.classList.remove("dragover");
+      });
+    });
+    dropzone.addEventListener("drop", (e) => {
+      if (e.dataTransfer && e.dataTransfer.files.length > 0) {
+        fileInput.files = e.dataTransfer.files;
+        updateSelectedFile();
+      }
+    });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errorBox.className = "alert";
+      errorBox.textContent = "";
+      resultBox.classList.remove("show");
+
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) {
+        errorBox.className = "alert error";
+        errorBox.textContent = "업로드할 파일을 선택해 주세요.";
+        return;
+      }
+
+      uploadBtn.disabled = true;
+      uploadBtn.textContent = "업로드 중...";
+
+      try {
+        const fd = new FormData();
+        fd.append("file", file);
+
+        const res = await fetch("/upload", {
+          method: "POST",
+          headers: { Accept: "application/json" },
+          body: fd,
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "업로드에 실패했습니다.");
+        }
+
+        shareUrl.value = data.url;
+        curlCmd.value = data.curl_download;
+        downloadLink.href = data.url;
+        resultMeta.innerHTML = "";
+        const items = [
+          `파일명: ${data.filename}`,
+          `MIME: ${data.mime_type}`,
+          `크기: ${formatBytes(data.size)}`,
+          `만료: ${new Date(data.expires_at).toLocaleString()}`,
+        ];
+        items.forEach((text) => {
+          const div = document.createElement("div");
+          div.textContent = text;
+          resultMeta.appendChild(div);
+        });
+        resultBox.classList.add("show");
+      } catch (err) {
+        errorBox.className = "alert error";
+        errorBox.textContent = err.message;
+      } finally {
+        uploadBtn.disabled = false;
+        uploadBtn.textContent = "업로드 & 공유 링크 생성";
+      }
+    });
+
+    document.querySelectorAll("[data-copy]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const target = document.getElementById(btn.dataset.copy);
+        if (!target) return;
+        await navigator.clipboard.writeText(target.value);
+        const orig = btn.textContent;
+        btn.textContent = "복사됨!";
+        setTimeout(() => (btn.textContent = orig), 1200);
+      });
+    });
+  </script>
+</body>
+</html>

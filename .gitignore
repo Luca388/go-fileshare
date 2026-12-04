@@ -1,0 +1,19 @@
+# Go build outputs
+/bin/
+go-fileshare
+*.exe
+*.test
+*.out
+
+# Local uploaded files & runtime data
+/data/
+/uploads/
+
+# Environment files
+.env
+.env.local
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
