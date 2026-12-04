@@ -15,7 +15,7 @@ import (
 
 func TestLocalStoreSaveOpenAndCleanup(t *testing.T) {
 	dir := t.TempDir()
-	store, err := NewLocalStore(dir, time.Hour)
+	store, err := NewLocalStore(dir, time.Hour, 1<<20, 10)
 	if err != nil {
 		t.Fatalf("NewLocalStore: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestLocalStoreSaveOpenAndCleanup(t *testing.T) {
 }
 
 func TestLocalStoreRejectsTooLargeAndSpoofed(t *testing.T) {
-	store, err := NewLocalStore(t.TempDir(), time.Hour)
+	store, err := NewLocalStore(t.TempDir(), time.Hour, 1<<20, 10)
 	if err != nil {
 		t.Fatalf("NewLocalStore: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestLocalStoreRejectsTooLargeAndSpoofed(t *testing.T) {
 }
 
 func TestLocalStoreExpiration(t *testing.T) {
-	store, err := NewLocalStore(t.TempDir(), 50*time.Millisecond)
+	store, err := NewLocalStore(t.TempDir(), 50*time.Millisecond, 1<<20, 10)
 	if err != nil {
 		t.Fatalf("NewLocalStore: %v", err)
 	}
@@ -106,5 +106,44 @@ func TestLocalStoreExpiration(t *testing.T) {
 	// Second lookup should be NotFound because expired file was cleaned up.
 	if _, err := store.Stat(meta.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound after expiry cleanup, got %v", err)
+	}
+}
+
+func TestLocalStoreQuotaAndDownloadLimit(t *testing.T) {
+	// Total storage quota 50 bytes, max 2 downloads per file.
+	store, err := NewLocalStore(t.TempDir(), time.Hour, 50, 2)
+	if err != nil {
+		t.Fatalf("NewLocalStore: %v", err)
+	}
+	defer store.Close()
+
+	m1, err := store.Save(context.Background(), "a.txt", bytes.NewReader(bytes.Repeat([]byte("a"), 30)), 100)
+	if err != nil {
+		t.Fatalf("first Save failed: %v", err)
+	}
+
+	// Second file of 30 bytes exceeds 50-byte total quota.
+	if _, err := store.Save(context.Background(), "b.txt", bytes.NewReader(bytes.Repeat([]byte("b"), 30)), 100); !errors.Is(err, ErrStorageQuotaExceeded) {
+		t.Fatalf("expected ErrStorageQuotaExceeded, got %v", err)
+	}
+
+	// Two downloads succeed, 3rd hits download limit.
+	for i := 0; i < 2; i++ {
+		_, rc, err := store.Open(m1.ID)
+		if err != nil {
+			t.Fatalf("Open #%d failed: %v", i+1, err)
+		}
+		_ = rc.Close()
+	}
+	if _, _, err := store.Open(m1.ID); !errors.Is(err, ErrDownloadLimitReached) {
+		t.Fatalf("3rd Open: expected ErrDownloadLimitReached, got %v", err)
+	}
+
+	// Deleting m1 frees quota so a new 30-byte upload succeeds.
+	if err := store.Delete(m1.ID); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+	if _, err := store.Save(context.Background(), "c.txt", bytes.NewReader(bytes.Repeat([]byte("c"), 30)), 100); err != nil {
+		t.Fatalf("Save after delete failed: %v", err)
 	}
 }

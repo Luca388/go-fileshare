@@ -26,7 +26,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	store, err := storage.NewLocalStore(cfg.StorageDir, cfg.FileTTL)
+	store, err := storage.NewLocalStore(cfg.StorageDir, cfg.FileTTL, cfg.MaxStorageBytes, cfg.MaxDownloadsPerFile)
 	if err != nil {
 		logger.Error("init local storage failed", "err", err)
 		os.Exit(1)
@@ -63,6 +63,9 @@ func main() {
 			"addr", srv.Addr,
 			"storage_dir", cfg.StorageDir,
 			"max_upload_mb", cfg.MaxUploadBytes>>20,
+			"max_storage_mb", cfg.MaxStorageBytes>>20,
+			"max_downloads_per_file", cfg.MaxDownloadsPerFile,
+			"daily_egress_mb", cfg.DailyEgressBytes>>20,
 			"file_ttl_hours", int(cfg.FileTTL.Hours()),
 		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

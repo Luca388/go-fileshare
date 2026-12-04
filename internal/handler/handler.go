@@ -24,12 +24,14 @@ import (
 
 // Handler bundles HTTP handlers, templates, configuration, and storage dependencies.
 type Handler struct {
-	cfg      config.Config
-	store    storage.Store
-	limiter  *security.RateLimiter
-	logger   *slog.Logger
-	indexTPL *template.Template
-	resTPL   *template.Template
+	cfg             config.Config
+	store           storage.Store
+	uploadLimiter   *security.RateLimiter
+	downloadLimiter *security.RateLimiter
+	egress          *security.EgressTracker
+	logger          *slog.Logger
+	indexTPL        *template.Template
+	resTPL          *template.Template
 }
 
 // New constructs a Handler with embedded HTML templates.
@@ -44,12 +46,14 @@ func New(cfg config.Config, store storage.Store, logger *slog.Logger) (*Handler,
 	}
 
 	return &Handler{
-		cfg:      cfg,
-		store:    store,
-		limiter:  security.NewRateLimiter(cfg.RateLimitPerMin),
-		logger:   logger,
-		indexTPL: indexTPL,
-		resTPL:   resTPL,
+		cfg:             cfg,
+		store:           store,
+		uploadLimiter:   security.NewRateLimiter(cfg.RateLimitPerMin),
+		downloadLimiter: security.NewRateLimiter(cfg.DownloadRateLimitPerMin),
+		egress:          security.NewEgressTracker(cfg.DailyEgressBytes),
+		logger:          logger,
+		indexTPL:        indexTPL,
+		resTPL:          resTPL,
 	}, nil
 }
 
@@ -58,14 +62,17 @@ func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 
 	uploadLimit := func(fn http.HandlerFunc) http.Handler {
-		return RateLimit(h.limiter, h.cfg.TrustProxy, fn)
+		return RateLimit(h.uploadLimiter, h.cfg.TrustProxy, fn)
+	}
+	downloadLimit := func(fn http.HandlerFunc) http.Handler {
+		return RateLimit(h.downloadLimiter, h.cfg.TrustProxy, fn)
 	}
 
 	mux.HandleFunc("GET /{$}", h.handleIndex)
 	mux.Handle("POST /upload", uploadLimit(h.handleMultipartUpload))
 	mux.Handle("PUT /upload/{filename}", uploadLimit(h.handleRawUpload))
-	mux.HandleFunc("GET /f/{id}", h.handleDownload)
-	mux.HandleFunc("HEAD /f/{id}", h.handleHeadFile)
+	mux.Handle("GET /f/{id}", downloadLimit(h.handleDownload))
+	mux.Handle("HEAD /f/{id}", downloadLimit(h.handleHeadFile))
 	mux.HandleFunc("GET /f/{id}/info", h.handleFileInfo)
 	mux.HandleFunc("GET /health", h.handleHealth)
 
@@ -187,8 +194,21 @@ func (h *Handler) handleRawUpload(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+
+	// Check metadata and reserve daily outbound egress budget before opening/streaming.
+	statMeta, err := h.store.Stat(id)
+	if err != nil {
+		h.respondFileLookupError(w, r, err)
+		return
+	}
+	if !h.egress.Reserve(statMeta.Size) {
+		writeError(w, r, http.StatusServiceUnavailable, "daily outbound bandwidth limit reached; please try again tomorrow")
+		return
+	}
+
 	meta, rc, err := h.store.Open(id)
 	if err != nil {
+		h.egress.Release(statMeta.Size)
 		h.respondFileLookupError(w, r, err)
 		return
 	}
@@ -335,6 +355,8 @@ func (h *Handler) respondFileLookupError(w http.ResponseWriter, r *http.Request,
 	switch {
 	case errors.Is(err, storage.ErrExpired):
 		writeError(w, r, http.StatusGone, "this share link has expired")
+	case errors.Is(err, storage.ErrDownloadLimitReached):
+		writeError(w, r, http.StatusGone, "download limit reached for this share link")
 	case errors.Is(err, storage.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, "file not found")
 	default:
@@ -378,6 +400,8 @@ func mapUploadError(err error, maxBytes int64) (int, string) {
 	switch {
 	case errors.Is(err, storage.ErrFileTooLarge), errors.As(err, &maxErr):
 		return http.StatusRequestEntityTooLarge, fmt.Sprintf("file exceeds maximum allowed size (%d MB)", maxBytes>>20)
+	case errors.Is(err, storage.ErrStorageQuotaExceeded):
+		return http.StatusInsufficientStorage, "server storage quota exceeded; please try again later"
 	case errors.Is(err, security.ErrPathTraversal):
 		return http.StatusBadRequest, "invalid filename: path traversal or path separators are not allowed"
 	case errors.Is(err, security.ErrInvalidFilename), errors.Is(err, security.ErrEmptyFile):

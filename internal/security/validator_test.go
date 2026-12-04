@@ -165,3 +165,21 @@ func TestRateLimiter(t *testing.T) {
 		t.Fatal("different IP should still be allowed")
 	}
 }
+
+func TestEgressTracker(t *testing.T) {
+	et := NewEgressTracker(100)
+	if !et.Reserve(60) {
+		t.Fatal("expected first 60 bytes to succeed")
+	}
+	if et.Reserve(50) {
+		t.Fatal("expected exceeding 100 bytes to be rejected")
+	}
+	et.Release(20)
+	if !et.Reserve(50) {
+		t.Fatal("expected 50 bytes to succeed after releasing 20")
+	}
+	used, limit := et.Stats()
+	if used != 90 || limit != 100 {
+		t.Fatalf("Stats() = (%d, %d), want (90, 100)", used, limit)
+	}
+}

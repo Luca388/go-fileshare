@@ -20,9 +20,11 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("file not found")
-	ErrExpired      = errors.New("file link has expired")
-	ErrFileTooLarge = errors.New("file exceeds maximum allowed size")
+	ErrNotFound             = errors.New("file not found")
+	ErrExpired              = errors.New("file link has expired")
+	ErrFileTooLarge         = errors.New("file exceeds maximum allowed size")
+	ErrStorageQuotaExceeded = errors.New("server storage quota exceeded")
+	ErrDownloadLimitReached = errors.New("file download limit reached")
 )
 
 // Store defines the persistence contract for uploaded files and metadata.
@@ -38,17 +40,20 @@ type Store interface {
 // LocalStore stores uploaded files outside the web root using randomized names,
 // strict permissions (0700 dirs, 0600 files), SafeJoin, and os.Root confinement.
 type LocalStore struct {
-	baseDir   string
-	blobsDir  string
-	metaDir   string
-	blobsRoot *os.Root
-	metaRoot  *os.Root
-	ttl       time.Duration
-	metaMu    sync.Mutex
+	baseDir         string
+	blobsDir        string
+	metaDir         string
+	blobsRoot       *os.Root
+	metaRoot        *os.Root
+	ttl             time.Duration
+	maxStorageBytes int64
+	maxDownloads    int64
+	usedBytes       int64
+	metaMu          sync.Mutex
 }
 
 // NewLocalStore initializes the secure storage directories and opens confined os.Root handles.
-func NewLocalStore(baseDir string, ttl time.Duration) (*LocalStore, error) {
+func NewLocalStore(baseDir string, ttl time.Duration, maxStorageBytes int64, maxDownloads int64) (*LocalStore, error) {
 	absBase, err := filepath.Abs(baseDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve storage base dir: %w", err)
@@ -79,14 +84,41 @@ func NewLocalStore(baseDir string, ttl time.Duration) (*LocalStore, error) {
 		return nil, fmt.Errorf("open meta os.Root: %w", err)
 	}
 
+	usedBytes, err := measureDirBytes(blobsDir)
+	if err != nil {
+		_ = blobsRoot.Close()
+		_ = metaRoot.Close()
+		return nil, fmt.Errorf("measure existing storage usage: %w", err)
+	}
+
 	return &LocalStore{
-		baseDir:   absBase,
-		blobsDir:  blobsDir,
-		metaDir:   metaDir,
-		blobsRoot: blobsRoot,
-		metaRoot:  metaRoot,
-		ttl:       ttl,
+		baseDir:         absBase,
+		blobsDir:        blobsDir,
+		metaDir:         metaDir,
+		blobsRoot:       blobsRoot,
+		metaRoot:        metaRoot,
+		ttl:             ttl,
+		maxStorageBytes: maxStorageBytes,
+		maxDownloads:    maxDownloads,
+		usedBytes:       usedBytes,
 	}, nil
+}
+
+func measureDirBytes(dir string) (int64, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			total += info.Size()
+		}
+	}
+	return total, nil
 }
 
 // Close releases the underlying os.Root directory descriptors.
@@ -178,10 +210,18 @@ func (s *LocalStore) Save(ctx context.Context, rawFilename string, r io.Reader, 
 		return model.FileMeta{}, fmt.Errorf("close temp blob: %w", err)
 	}
 
+	// Enforce total server storage quota atomically before committing the blob.
+	s.metaMu.Lock()
+	if s.maxStorageBytes > 0 && s.usedBytes+written > s.maxStorageBytes {
+		s.metaMu.Unlock()
+		return model.FileMeta{}, ErrStorageQuotaExceeded
+	}
 	if err := os.Rename(tmpPath, finalBlobPath); err != nil {
+		s.metaMu.Unlock()
 		return model.FileMeta{}, fmt.Errorf("commit blob: %w", err)
 	}
 	cleanupTmp = false
+	s.usedBytes += written
 
 	now := time.Now().UTC()
 	meta := model.FileMeta{
@@ -198,8 +238,14 @@ func (s *LocalStore) Save(ctx context.Context, rawFilename string, r io.Reader, 
 
 	if err := s.writeMeta(meta); err != nil {
 		_ = s.blobsRoot.Remove(storedName)
+		s.usedBytes -= written
+		if s.usedBytes < 0 {
+			s.usedBytes = 0
+		}
+		s.metaMu.Unlock()
 		return model.FileMeta{}, err
 	}
+	s.metaMu.Unlock()
 
 	return meta, nil
 }
@@ -238,6 +284,10 @@ func (s *LocalStore) Open(id string) (model.FileMeta, io.ReadCloser, error) {
 		_ = s.Delete(id)
 		return model.FileMeta{}, nil, ErrExpired
 	}
+	if s.maxDownloads > 0 && meta.Downloads >= s.maxDownloads {
+		s.metaMu.Unlock()
+		return model.FileMeta{}, nil, ErrDownloadLimitReached
+	}
 
 	// Open strictly through os.Root to prevent symlink or path escape.
 	file, err := s.blobsRoot.Open(meta.StoredName)
@@ -262,13 +312,26 @@ func (s *LocalStore) Delete(id string) error {
 		return ErrNotFound
 	}
 
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+
 	meta, _ := s.readMeta(id)
 	blobName := id + ".bin"
 	if meta.StoredName != "" {
 		blobName = meta.StoredName
 	}
 
-	_ = s.blobsRoot.Remove(blobName)
+	var blobSize int64
+	if info, err := s.blobsRoot.Stat(blobName); err == nil {
+		blobSize = info.Size()
+	}
+
+	if err := s.blobsRoot.Remove(blobName); err == nil && blobSize > 0 {
+		s.usedBytes -= blobSize
+		if s.usedBytes < 0 {
+			s.usedBytes = 0
+		}
+	}
 	if err := s.metaRoot.Remove(id + ".json"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove metadata: %w", err)
 	}

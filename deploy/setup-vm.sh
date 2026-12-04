@@ -59,8 +59,12 @@ Environment=PORT=8080
 Environment=STORAGE_DIR=/var/lib/go-fileshare
 Environment=BASE_URL=https://${DOMAIN}
 Environment=MAX_UPLOAD_MB=10
+Environment=MAX_STORAGE_MB=500
+Environment=MAX_DOWNLOADS_PER_FILE=100
+Environment=DAILY_EGRESS_MB=300
 Environment=FILE_TTL_HOURS=24
 Environment=RATE_LIMIT_PER_MIN=30
+Environment=DOWNLOAD_RATE_LIMIT_PER_MIN=60
 Environment=TRUST_PROXY=true
 Restart=on-failure
 RestartSec=3

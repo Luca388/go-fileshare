@@ -19,18 +19,27 @@ import (
 
 func setupTestHandler(t *testing.T, maxBytes int64) http.Handler {
 	t.Helper()
-	store, err := storage.NewLocalStore(t.TempDir(), time.Hour)
+	return setupTestHandlerWithLimits(t, maxBytes, 10<<20, 100, 10<<20, 100)
+}
+
+func setupTestHandlerWithLimits(t *testing.T, maxUpload, maxStorage, maxDownloads, dailyEgress int64, dlRateLimit int) http.Handler {
+	t.Helper()
+	store, err := storage.NewLocalStore(t.TempDir(), time.Hour, maxStorage, maxDownloads)
 	if err != nil {
 		t.Fatalf("NewLocalStore: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
 
 	cfg := config.Config{
-		Port:            "8080",
-		MaxUploadBytes:  maxBytes,
-		FileTTL:         time.Hour,
-		RateLimitPerMin: 100,
-		TrustProxy:      true,
+		Port:                    "8080",
+		MaxUploadBytes:          maxUpload,
+		MaxStorageBytes:         maxStorage,
+		MaxDownloadsPerFile:     maxDownloads,
+		DailyEgressBytes:        dailyEgress,
+		FileTTL:                 time.Hour,
+		RateLimitPerMin:         100,
+		DownloadRateLimitPerMin: dlRateLimit,
+		TrustProxy:              true,
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h, err := handler.New(cfg, store, logger)
@@ -227,5 +236,52 @@ func TestKoreanFilenameDispositionAndHTMLFormFallback(t *testing.T) {
 	cd := dlRec.Header().Get("Content-Disposition")
 	if !strings.Contains(cd, `filename="hello.txt"`) || !strings.Contains(cd, `filename*=UTF-8''hello_`) {
 		t.Errorf("Content-Disposition = %q, expected both ASCII fallback and UTF-8 filename*", cd)
+	}
+}
+
+func TestCostAndAbuseGuards(t *testing.T) {
+	// 1. Server total storage quota -> 507 Insufficient Storage
+	hStorage := setupTestHandlerWithLimits(t, 100, 40, 10, 1024, 100)
+	if rec := doRequest(hStorage, makeMultipartRequest(t, "http://example.test/upload", "file", "a.txt", bytes.Repeat([]byte("a"), 30))); rec.Code != http.StatusCreated {
+		t.Fatalf("1st upload status = %d, want 201", rec.Code)
+	}
+	if rec := doRequest(hStorage, makeMultipartRequest(t, "http://example.test/upload", "file", "b.txt", bytes.Repeat([]byte("b"), 30))); rec.Code != http.StatusInsufficientStorage {
+		t.Fatalf("quota exceeded status = %d, want 507", rec.Code)
+	}
+
+	// 2. Per-file download limit -> 410 Gone
+	hDL := setupTestHandlerWithLimits(t, 100, 1024, 1, 1024, 100)
+	upRec := doRequest(hDL, makeMultipartRequest(t, "http://example.test/upload", "file", "one.txt", []byte("hello")))
+	var up struct{ URL string `json:"url"` }
+	_ = json.NewDecoder(upRec.Body).Decode(&up)
+	if rec := doRequest(hDL, httptest.NewRequest(http.MethodGet, up.URL, nil)); rec.Code != http.StatusOK {
+		t.Fatalf("1st download status = %d, want 200", rec.Code)
+	}
+	if rec := doRequest(hDL, httptest.NewRequest(http.MethodGet, up.URL, nil)); rec.Code != http.StatusGone {
+		t.Fatalf("2nd download status = %d, want 410", rec.Code)
+	}
+
+	// 3. Daily outbound egress cap -> 503 Service Unavailable
+	hEgress := setupTestHandlerWithLimits(t, 100, 1024, 10, 15, 100)
+	upRec2 := doRequest(hEgress, makeMultipartRequest(t, "http://example.test/upload", "file", "ten.txt", []byte("0123456789")))
+	var up2 struct{ URL string `json:"url"` }
+	_ = json.NewDecoder(upRec2.Body).Decode(&up2)
+	if rec := doRequest(hEgress, httptest.NewRequest(http.MethodGet, up2.URL, nil)); rec.Code != http.StatusOK {
+		t.Fatalf("1st egress download status = %d, want 200", rec.Code)
+	}
+	if rec := doRequest(hEgress, httptest.NewRequest(http.MethodGet, up2.URL, nil)); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("egress exceeded status = %d, want 503", rec.Code)
+	}
+
+	// 4. Download IP rate limit -> 429 Too Many Requests
+	hRate := setupTestHandlerWithLimits(t, 100, 1024, 10, 1024, 1)
+	upRec3 := doRequest(hRate, makeMultipartRequest(t, "http://example.test/upload", "file", "r.txt", []byte("ok")))
+	var up3 struct{ URL string `json:"url"` }
+	_ = json.NewDecoder(upRec3.Body).Decode(&up3)
+	if rec := doRequest(hRate, httptest.NewRequest(http.MethodGet, up3.URL, nil)); rec.Code != http.StatusOK {
+		t.Fatalf("1st rate-limited download status = %d, want 200", rec.Code)
+	}
+	if rec := doRequest(hRate, httptest.NewRequest(http.MethodGet, up3.URL, nil)); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("2nd immediate download status = %d, want 429", rec.Code)
 	}
 }
